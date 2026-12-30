@@ -3,6 +3,9 @@
 
   draft.py setup --url http://127.0.0.1:11434 --model 이름     모델 서버를 확인하고 저장
   draft.py scan 양식                                           쓸 자리 보기
+  draft.py cells 양식 [표 번호 ...]                            칸 번호(표.줄.칸)와 적힌 글 보기
+  draft.py set 양식 결과 --cell "3.2.4=1,200,000" [--cells 파일] [--set ...] [--check ...]    모델 없이 정해진 값만 넣기
+               ("1.2.1:바꿀 글=새 글"은 칸의 일부만 바꾼다)
   draft.py make 양식 결과 --idea "한 문장" --memo 메모.md [--src 자료 ...] [--set "작품명=..."] [--check "대학생"]
                 [--write "제안 배경"] [--only "항목"]
   draft.py fill 양식 결과                                      결과.json을 고친 뒤 문서만 다시 만들기
@@ -13,8 +16,9 @@ sys.dont_write_bytecode = True; sys.path.insert(0, str(Path(__file__).parent))
 import form
 
 CONF = Path(os.environ.get('LOCAL_DRAFT_CONFIG', Path.home() / '.config/local-draft.json'))
-SYS = '너는 공모전 기획서를 쓰는 도우미다. 주어진 소개와 근거만 사용해 요청한 부분을 한국어로 쓴다. 근거에 없는 수치나 출처는 쓰지 않는다. 근거가 영어여도 한국어로 쓴다.'
-STYLE = '형식: 완성된 문장 3~6개를 한 줄에 하나씩 쓴다. 모든 문장은 "~다."로 끝낸다. 제목, 번호, 기호, 소제목은 쓰지 않는다. 이 항목이 묻는 것에만 답한다.\n'
+SYS = '너는 보고서와 기획서를 쓰는 도우미다. 주어진 소개와 근거만 사용해 요청한 부분을 한국어로 쓴다. 근거에 없는 수치나 출처는 쓰지 않는다. 근거가 영어여도 한국어로 쓴다.'
+TONE = '문체: 차분하고 객관적인 국문 보고서체로 쓴다. 과장, 감탄, 비유, 구어체, 독자에게 말을 거는 표현을 쓰지 않는다. 풀어 쓸 수 있는 말은 한국어로 쓰고, 고유한 이름과 널리 쓰는 약어만 영문으로 둔다.\n'
+STYLE = '형식: 완성된 문장 3~6개를 한 줄에 하나씩 쓴다. 모든 문장은 "~다."로 끝낸다. 제목, 번호, 기호, 소제목은 쓰지 않는다. 이 항목이 묻는 것에만 답한다.\n' + TONE
 PICK = '너는 자료에서 근거를 찾는 도우미다. 요청한 항목을 쓰는 데 직접 필요한 줄의 번호만 고른다. 맞는 줄이 없으면 빈 목록을 낸다. JSON만 낸다.'
 JUDGE = '너는 사실 확인 담당자다. 근거와 글의 문장을 견주어, 근거에 없는 사실을 말하거나 근거와 어긋나는 문장의 번호만 고른다. 말만 바꾼 것과 앞 내용을 이어 주는 말은 고르지 않는다. 없으면 빈 목록을 낸다. JSON만 낸다.'
 NAMES = '너는 표의 뼈대를 짜는 도우미다. 짧은 명사구만 쓴다. JSON만 낸다.'
@@ -65,6 +69,8 @@ def clean(t):
     """번호, 기호, 소제목을 뺀다"""
     t = [re.sub(r'\*\*|`|^\s*#+\s*|^\*', '', re.sub(r'^\s*(?:[-·*•]\s*)?(?:\d+[.)]\s+|[①-⑳]\s*|[가-하][.)]\s+)?', '', x)).strip() for x in t.split('\n')]
     return '\n'.join(x for x in t if len(x) > 15 and not x.endswith(':'))
+LOUD = re.compile(r'획기적|혁신적인|압도적|완벽(?:한|하게)|놀라운|최고의|최첨단|무궁무진|폭발적|게임 ?체인저|한 단계 (?:더 )?도약|[!~♥★]|(?:해|돼|거든|잖아)요|우리(?:는|의|가) |여러분')
+def loud(t, ev): return [f'과장이나 구어체 "{x}"' for x in dict.fromkeys(m[0].strip() for m in LOUD.finditer(t)) if x not in ev]
 polite = lambda t: bool(re.search(r'(?:니다|세요|어요|해요)[.\s]?(?=$|\n|\s)', t))
 
 # ---------- 모델 ----------
@@ -117,14 +123,15 @@ def make(S, idea, memo, src, m, tries=3, workers=4):
             a = m(SYS, prompt + '근거:\n' + bullet(ev), cols and dict(type='object', properties={k: text(160) for k in cols}, required=list(cols), additionalProperties=False), sd)
             a = a if cols or not a else clean(a)
             if not a: continue
-            t = '\n'.join(a.values()) if cols else a; w = bad(t, base) + wrong(t, ev) + ['높임말'] * polite(t); C.append((len(w), -min(len(t), 400), sd, a, w))
+            t = '\n'.join(a.values()) if cols else a; w = bad(t, base) + loud(t, base) + wrong(t, ev) + ['높임말'] * polite(t); C.append((len(w), -min(len(t), 400), sd, a, w))
         return min(C, key=lambda c: c[:3])[3:] if C else ({} if cols else '', ['모델이 답을 내지 못함'])
+    hint = lambda g: f'양식의 안내(근거에 있는 내용이면 반드시 담는다): {g}\n' if g else ''
     def one(s):
         k = s['이름']; u = f'아이디어: {idea}\n쪽 제목: {k}\n'
         if s['종류'] != '표':
-            ev = pick(k)
+            ev = pick(k + (f' (안내: {s["안내"]})' if s.get('안내') else ''))
             if not ev: return dict(글='', 근거=[], 문제=[NONE])
-            a, w = best(u + STYLE + '다른 항목에서 다룰 내용은 되풀이하지 않는다: ' + ', '.join(x for x in heads if x != k) + '\n', ev); return dict(글=a, 근거=ev, 문제=w)
+            a, w = best(u + hint(s.get('안내')) + STYLE + '다른 항목에서 다룰 내용은 되풀이하지 않는다: ' + ', '.join(x for x in heads if x != k) + '\n', ev); return dict(글=a, 근거=ev, 문제=w)
         h, names = s['열'], [l for l, _ in s['줄']]
         if not names:
             ev = pick(f'{k} (표의 열: {", ".join(h)})', 12); n = len(s['빈줄'])
@@ -135,10 +142,10 @@ def make(S, idea, memo, src, m, tries=3, workers=4):
             if not names: return dict(표=[], 근거=[], 문제=[NONE])
         R = []
         for l in names:       # 한 번에 쓰면 칸이 섞이고, 따로 쓰면 되풀이하므로 앞줄을 보여 주며 한 줄씩 쓴다
-            ev = pick(f'{k} 표의 "{l}" 줄 ({", ".join(h[1:])})', 5)
+            ev = pick(f'{k} 표의 "{l}" 줄 ({(s.get("안내") or {}).get(l) or ", ".join(h[1:])})', 5)
             if not ev: R.append(dict(이름=l, 칸={}, 근거=[], 문제=[NONE])); continue
             done = '\n'.join('- ' + x['이름'] + ': ' + ' / '.join(x['칸'].values()) for x in R if x['칸'])
-            a, w = best(u + f'형식: 표의 한 줄. {h[0]}: {l}. {", ".join(h[1:])} 칸을 각각 짧은 한 문장으로 쓰고 "~다."로 끝낸다. 이 줄에만 맞는 내용을 쓴다.\n표의 줄: {", ".join(names)}\n' + (f'이미 쓴 줄(되풀이하지 않고 이어지게 쓴다):\n{done}\n' if done else ''), ev, h[1:])
+            a, w = best(u + hint((s.get('안내') or {}).get(l)) + f'형식: 표의 한 줄. {h[0]}: {l}. {", ".join(h[1:])} 칸을 각각 짧은 한 문장으로 쓰고 "~다."로 끝낸다. 이 줄에만 맞는 내용을 쓴다.\n{TONE}표의 줄: {", ".join(names)}\n' + (f'이미 쓴 줄(되풀이하지 않고 이어지게 쓴다):\n{done}\n' if done else ''), ev, h[1:])
             a = {x: re.sub(r'^[-·\s]*' + re.escape(l) + r'\s*:\s*', '', y).strip() for x, y in a.items()}
             if any(alike(' '.join(a.values()), ' '.join(y['칸'].values()), .7) for y in R if y['칸']): w = w + [SAME]
             R.append(dict(이름=l, 칸=a, 근거=ev, 문제=w))
@@ -177,27 +184,32 @@ def test():
         with zipfile.ZipFile(D / 'a.docx', 'w') as z: z.writestr('word/document.xml', f'<w:document {W}><w:body>{body(p, tb)}<w:sectPr/></w:body></w:document>')
         with zipfile.ZipFile(D / 'a.hwpx', 'w') as z:
             z.writestr('mimetype', 'application/hwp+zip'); z.writestr('Contents/section0.xml', f'<hs:sec xmlns:hs="s" xmlns:hp="p">{body(hp, ht)}</hs:sec>'); z.writestr('Contents/header.xml', '<hh:head xmlns:hh="h"><hh:charProperties itemCnt="2"><hh:charPr id="0"/><hh:charPr id="1"><hh:bold/></hh:charPr></hh:charProperties></hh:head>')
+        ask = []
         class Fake(http.server.BaseHTTPRequestHandler):
             def log_message(s, *a): pass
             def do_POST(s):
-                q = json.loads(s.rfile.read(int(s.headers['Content-Length']))); u = q['messages'][1]['content']; sy = q['messages'][0]['content']; f = q.get('response_format')
+                q = json.loads(s.rfile.read(int(s.headers['Content-Length']))); u = q['messages'][1]['content']; ask.append(u); sy = q['messages'][0]['content']; f = q.get('response_format')
                 a = json.dumps({'목록': [0]} if sy == PICK else {'목록': []} if sy == JUDGE else {'목록': ['데이터명', '가 자료', '나 자료']} if sy == NAMES else {k: '공공 저장소에서 받는다.' if '표의 한 줄. 데이터명: 가' in u else k + ' 칸에는 직접 모은 기록을 쓴다.' for k in f['json_schema']['schema']['required']}) if f else '## 소제목\n1. 모델이 이 항목에 쓴 첫 문장이다.\n- 두 번째로 이어서 쓴 문장이다.'
                 b = json.dumps(dict(choices=[dict(message=dict(content=a))], usage=dict(prompt_tokens=len(u), completion_tokens=9))).encode(); s.send_response(200); s.end_headers(); s.wfile.write(b)
         H = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Fake); threading.Thread(target=H.serve_forever, daemon=True).start(); m = Model(f'http://127.0.0.1:{H.server_port}', 'x')
         for e in ('docx', 'hwpx'):
             f = form.Form(D / f'a.{e}'); S = form.slots(f, ['제안 배경']); assert [(s['이름'], s['종류']) for s in S] == [('제안 배경', '상자'), ('문제', '글'), ('이유', '글'), ('효과', '표'), ('데이터', '표'), ('접목방안', '상자')], S
             assert [l for l, _ in S[3]['줄']] == ['편익'] and len(S[4]['빈줄']) == 3; O = make(S, '아이디어', ['요점'], [], m); overlap(O); assert '겹치는 문장' in O['이유']['문제'][0]
-            form.fill(f, S, O); basics(f, {'작품명': '이름'}, ['대학생']); f.save(D / f'b.{e}'); g = form.Form(D / f'b.{e}'); B = g.blocks(); X = [g.text(x) if x.nodeName == g.n['p'] else [[g.cell(c) for c in r] for r in g.rows(x)] for x in B]
+            assert S[5]['안내'] == '작성요령: 자세히' and any('양식의 안내' in x and '작성요령: 자세히' in x for x in ask); form.fill(f, S, O); basics(f, {'작품명': '이름'}, ['대학생']); f.save(D / f'b.{e}'); g = form.Form(D / f'b.{e}'); B = g.blocks(); X = [g.text(x) if x.nodeName == g.n['p'] else [[g.cell(c) for c in r] for r in g.rows(x)] for x in B]
             assert X[0][0] == ['작품명', '이름'] and X[0][1][1] == '☑ 대학생 □ 일반' and X[0][2][1].count('\n') == 1, X[0]
             assert X[2:5] == ['가. 문제', '모델이 이 항목에 쓴 첫 문장이다.', '두 번째로 이어서 쓴 문장이다.'], X
             assert X[9][1][1] == '내용 칸에는 직접 모은 기록을 쓴다.' and X[9][2:] == [['확산', '이미 적힌 글'], ['성명', '']], X[9]
             assert X[11] == [['번호', '데이터명', '출처'], ['1', '가 자료', '공공 저장소에서 받는다.'], ['2', '나 자료', '출처 칸에는 직접 모은 기록을 쓴다.']], X[11]
             assert X[13][0][0].startswith('※ 작성요령: 자세히\n모델이') and X[-1] == '이미 쓴 글이다.', X[13]
+            g.replace(g.at('2.2.2'), '1,200\n둘째'); assert g.cell(g.at('2.2.2')) == '1,200\n둘째' and g.cell(g.at('2.3.2')) == '이미 적힌 글'
+            g.swap(g.at('2.3.2'), '적힌', '바뀐'); assert g.cell(g.at('2.3.2')) == '이미 바뀐 글'
             if e == 'hwpx':
                 r = B[3].getElementsByTagName('hp:run')[0]; assert r.getAttribute('charPrIDRef') == '2' and B[11].getAttribute('rowCnt') == '3' and not B[3].getElementsByTagName('hp:linesegarray')
+            (D / 'v.txt').write_text('# 값\n2.2.2=1,200\n2.3.2:적힌=바뀐\n', encoding='utf-8'); r = subprocess.run([sys.executable, __file__, 'set', str(D / f'a.{e}'), str(D / f'c.{e}'), '--cells', str(D / 'v.txt'), '--set', '작품명=이름'], capture_output=True, text=True); g = form.Form(D / f'c.{e}'); assert [g.cell(g.at(k)) for k in ('1.1.2', '2.2.2', '2.3.2')] == ['이름', '1,200', '이미 바뀐 글'], r.stderr
         H.shutdown()
-    assert form.MINE.search('작성일자') and not form.MINE.search('일자리 창출') and not form.MINE.search('대표 기능')
+    assert form.mine('담 당 자') and form.mine('작성일자') and not form.mine('일자리 창출') and not form.mine('대표 기능') and form.norm('대  회 명') == '대회명' and not form.label('ㅇ ㅇ ㅇ')
     assert bad('정확도 91.5%를 YOLO로 얻는다', '정확도 90%') == ['근거에 없는 수치 91.5', '근거에 없는 이름 yolo'] and not bad('1,000개를 센다', '1000개')
+    assert loud('획기적인 서비스다!', '') == ['과장이나 구어체 "획기적"', '과장이나 구어체 "!"'] and not loud('정확도는 90~95%이며 필요한 서비스다.', '90~95%')
     assert clean('다. 이 서비스는 대학생이 쓰는 도구다.\n## 제목\n1. 짧은 메모를 넣으면 초안을 쓴다.') == '이 서비스는 대학생이 쓰는 도구다.\n짧은 메모를 넣으면 초안을 쓴다.'
     print('자체 점검 통과')
 def basics(f, sets, checks):
@@ -211,9 +223,11 @@ def basics(f, sets, checks):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); q = p.add_subparsers(dest='c', required=True); q.add_parser('test'); q.add_parser('scan').add_argument('form')
     x = q.add_parser('setup'); [x.add_argument('--' + k) for k in ('url', 'model', 'ssh', 'start', 'port')]
-    for c in ('make', 'fill'):
+    x = q.add_parser('cells'); x.add_argument('form'); x.add_argument('n', nargs='*', type=int)
+    for c in ('make', 'fill', 'set'):
         x = q.add_parser(c); x.add_argument('form'); x.add_argument('out')
-        if c == 'make': x.add_argument('--idea', required=True); x.add_argument('--memo', required=True); x.add_argument('--src', nargs='*', default=[]); [x.add_argument('--' + k, action='append', default=[]) for k in ('set', 'check', 'write', 'only')]
+        if c == 'make': x.add_argument('--idea', required=True); x.add_argument('--memo', required=True); x.add_argument('--src', nargs='*', default=[]); 
+        if c != 'fill': x.add_argument('--cells', default='', help='한 줄에 하나씩 "표.줄.칸=값"을 적은 파일. 줄바꿈은 \\n'); [x.add_argument('--' + k, action='append', default=[]) for k in ('set', 'check', 'cell') + (('write', 'only') if c == 'make' else ())]
     a = p.parse_args()
     if a.c == 'test': return test()
     if a.c == 'setup':
@@ -228,6 +242,12 @@ def main():
         if r is None: sys.exit('이 서버나 모델은 정해진 JSON 형식으로 답하지 못한다. 다른 모델을 고를 것')
         CONF.parent.mkdir(parents=True, exist_ok=True); CONF.write_text(json.dumps(c, ensure_ascii=False, indent=1), encoding='utf-8'); print('저장:', CONF, '| 모델:', c['model']); return
     f = form.Form(a.form)
+    if a.c == 'cells':
+        for i, T in enumerate(f.tables(), 1):
+            if a.n and i not in a.n: continue
+            print(f'[표 {i}]')
+            for j, r in enumerate(f.rows(T), 1): print('  ' + ' | '.join(f'{i}.{j}.{k} ' + (' '.join(f.text(p).strip() for p in f.own(c)).strip()[:40] or '_') for k, c in enumerate(r, 1)))
+        return
     if a.c == 'scan':
         T = [k for e in f.blocks() if e.nodeName == f.n['tbl'] for k, _ in form.pairs(f, e)]; S = form.slots(f); used = {l for s in S for l, _ in s.get('줄', [])}
         if B := [k for k in dict.fromkeys(T) if k not in used]: print('직접 넣을 칸(--set) 또는 모델이 쓸 칸(--write):', ', '.join(B))
@@ -236,19 +256,24 @@ def main():
     out = Path(a.out); J = out.with_suffix('.json')
     if out.resolve() == Path(a.form).resolve(): sys.exit('양식 파일에는 덮어쓰지 않는다')
     if out.suffix.lower() != f.ext: sys.exit(f'결과 파일도 {f.ext}로 끝나야 한다')
+    old = json.loads(J.read_text(encoding='utf-8')) if a.c in ('set', 'make') and J.exists() else {}       # set으로 넣어 둔 값을 make가 이어받는다
+    if a.c == 'fill': cells = json.loads(J.read_text(encoding='utf-8')).get('칸', {})
+    else: cells = {**old.get('칸', {}), **dict(x.split('=', 1) for x in ([y.strip().replace('\\n', '\n') for y in Path(a.cells).read_text(encoding='utf-8').splitlines() if re.match(r'\s*\d+\.\d+\.\d+[=:]', y)] if a.cells else []) + a.cell)}
+    for c, (_, d, was), v in [(f.at(k.split(':', 1)[0]), k.partition(':'), v) for k, v in cells.items()]: f.swap(c, was, v) if d else f.replace(c, v)       # 줄을 늘리기 전에 넣어야 번호가 맞는다
+    if a.c == 'set': O = dict(old, 기본={**old.get('기본', {}), **dict(x.split('=', 1) for x in a.set)}, 체크=old.get('체크', []) + a.check, 칸=cells); O.setdefault('쓸칸', []); O.setdefault('항목', {}); O.setdefault('사용량', {}); J.write_text(json.dumps(O, ensure_ascii=False, indent=1), encoding='utf-8')
     if a.c == 'make':
         if not CONF.exists(): sys.exit('모델 서버가 정해지지 않았다. 먼저 setup을 실행할 것')
-        c = json.loads(CONF.read_text(encoding='utf-8')); sets = dict(x.split('=', 1) for x in a.set); old = json.loads(J.read_text(encoding='utf-8')) if a.only else None
-        S = form.slots(f, a.write or (old or {}).get('쓸칸', []), sets); names = [s['이름'] for s in S]; todo = [s for s in S if not a.only or s['이름'] in a.only]
+        c = json.loads(CONF.read_text(encoding='utf-8')); sets = dict(x.split('=', 1) for x in a.set)
+        S = form.slots(f, a.write or old.get('쓸칸', []), sets); names = [s['이름'] for s in S]; todo = [s for s in S if not a.only or s['이름'] in a.only]
         if lost := [k for k in a.only + a.write if k not in names]: sys.exit('양식에 없는 이름: ' + ', '.join(lost))
         if not todo: sys.exit('쓸 자리가 없다. scan으로 확인할 것')
         memo, src = source([a.memo]), source(a.src); n = sum(map(len, memo + src))
         if n > 30000: sys.exit(f'자료가 너무 길다({n:,}자). 30,000자 아래로 필요한 파일만 넣을 것')
         t0 = time.time()
         with server(c) as u: m = Model(u, c.get('model', '')); N = make(todo, a.idea, memo, src, m)
-        O = dict(기본={**(old or {}).get('기본', {}), **sets}, 체크=(old or {}).get('체크', []) + a.check, 쓸칸=a.write or (old or {}).get('쓸칸', []), 항목={k: N.get(k) or old['항목'].get(k) for k in names if k in N or old}, 사용량=dict(로컬_입력=m.inp, 로컬_출력=m.out, 초=round(time.time() - t0)))
+        O = dict(기본={**old.get('기본', {}), **sets}, 체크=old.get('체크', []) + a.check, 칸=cells, 쓸칸=a.write or old.get('쓸칸', []), 항목={k: N.get(k) or old['항목'][k] for k in names if N.get(k) or old.get('항목', {}).get(k)}, 사용량=dict(로컬_입력=m.inp, 로컬_출력=m.out, 초=round(time.time() - t0)))
         J.write_text(json.dumps(O, ensure_ascii=False, indent=1), encoding='utf-8')
     O = json.loads(J.read_text(encoding='utf-8')); form.fill(f, form.slots(f, O['쓸칸'], O['기본']), O['항목'])
     if miss := basics(f, O['기본'], O['체크']): print('양식에서 못 찾음:', ', '.join(miss))
-    f.save(out); overlap(O['항목']); report(O['항목']); print('저장:', out, '| 고칠 글:', J, '|', O['사용량'])
+    f.save(out); overlap(O['항목']); O['항목'] and report(O['항목']); print('저장:', out, '| 고칠 글:', J, '|', O['사용량'])
 if __name__ == '__main__': main()
