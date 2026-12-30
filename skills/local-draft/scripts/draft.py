@@ -174,7 +174,7 @@ def report(O):
 def test():
     """모델 없이 양식 읽기, 검사, 채우기, 모델 서버와 주고받기를 확인한다"""
     import http.server, tempfile, threading, zipfile
-    W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'; p = lambda t: '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>%s</w:t></w:r></w:p>' % t if t else '<w:p/>'
+    W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'; p = lambda t: '<w:p><w:r><w:rPr><w:b/><w:color w:val="0059FF"/></w:rPr><w:t>%s</w:t></w:r></w:p>' % t if t else '<w:p/>'
     tb = lambda R: '<w:tbl>' + ''.join('<w:tr>' + ''.join('<w:tc>' + p(c) + '</w:tc>' for c in r) + '</w:tr>' for r in R) + '</w:tbl>'
     hp = lambda t: '<hp:p paraPrIDRef="0"><hp:run charPrIDRef="1">%s</hp:run><hp:linesegarray/></hp:p>' % ('<hp:t>' + t + '</hp:t>' if t else '')
     ht = lambda R: '<hp:p paraPrIDRef="0"><hp:run charPrIDRef="1"><hp:tbl rowCnt="%d">' % len(R) + ''.join('<hp:tr>' + ''.join('<hp:tc><hp:subList>' + hp(c) + '</hp:subList><hp:cellAddr colAddr="%d" rowAddr="%d"/></hp:tc>' % (j, i) for j, c in enumerate(r)) + '</hp:tr>' for i, r in enumerate(R)) + '</hp:tbl></hp:run></hp:p>'
@@ -183,7 +183,7 @@ def test():
         D = Path(D)
         with zipfile.ZipFile(D / 'a.docx', 'w') as z: z.writestr('word/document.xml', f'<w:document {W}><w:body>{body(p, tb)}<w:sectPr/></w:body></w:document>')
         with zipfile.ZipFile(D / 'a.hwpx', 'w') as z:
-            z.writestr('mimetype', 'application/hwp+zip'); z.writestr('Contents/section0.xml', f'<hs:sec xmlns:hs="s" xmlns:hp="p">{body(hp, ht)}</hs:sec>'); z.writestr('Contents/header.xml', '<hh:head xmlns:hh="h"><hh:charProperties itemCnt="2"><hh:charPr id="0"/><hh:charPr id="1"><hh:bold/></hh:charPr></hh:charProperties></hh:head>')
+            z.writestr('mimetype', 'application/hwp+zip'); z.writestr('Contents/section0.xml', f'<hs:sec xmlns:hs="s" xmlns:hp="p">{body(hp, ht)}</hs:sec>'); z.writestr('Contents/header.xml', '<hh:head xmlns:hh="h"><hh:charProperties itemCnt="2"><hh:charPr id="0"/><hh:charPr id="1" textColor="#0059FF"><hh:italic/><hh:bold/></hh:charPr></hh:charProperties></hh:head>')
         ask = []
         class Fake(http.server.BaseHTTPRequestHandler):
             def log_message(s, *a): pass
@@ -196,7 +196,7 @@ def test():
             f = form.Form(D / f'a.{e}'); S = form.slots(f, ['제안 배경']); assert [(s['이름'], s['종류']) for s in S] == [('제안 배경', '상자'), ('문제', '글'), ('이유', '글'), ('효과', '표'), ('데이터', '표'), ('접목방안', '상자')], S
             assert [l for l, _ in S[3]['줄']] == ['편익'] and len(S[4]['빈줄']) == 3; O = make(S, '아이디어', ['요점'], [], m); overlap(O); assert '겹치는 문장' in O['이유']['문제'][0]
             assert S[5]['안내'] == '작성요령: 자세히' and any('양식의 안내' in x and '작성요령: 자세히' in x for x in ask); form.fill(f, S, O); basics(f, {'작품명': '이름'}, ['대학생']); f.save(D / f'b.{e}'); g = form.Form(D / f'b.{e}'); B = g.blocks(); X = [g.text(x) if x.nodeName == g.n['p'] else [[g.cell(c) for c in r] for r in g.rows(x)] for x in B]
-            assert X[0][0] == ['작품명', '이름'] and X[0][1][1] == '☑ 대학생 □ 일반' and X[0][2][1].count('\n') == 1, X[0]
+            assert X[0][0] == ['작품명', '이름'] and X[0][1][1] == '■ 대학생 □ 일반' and X[0][2][1].count('\n') == 1, X[0]
             assert X[2:5] == ['가. 문제', '모델이 이 항목에 쓴 첫 문장이다.', '두 번째로 이어서 쓴 문장이다.'], X
             assert X[9][1][1] == '내용 칸에는 직접 모은 기록을 쓴다.' and X[9][2:] == [['확산', '이미 적힌 글'], ['성명', '']], X[9]
             assert X[11] == [['번호', '데이터명', '출처'], ['1', '가 자료', '공공 저장소에서 받는다.'], ['2', '나 자료', '출처 칸에는 직접 모은 기록을 쓴다.']], X[11]
@@ -204,8 +204,10 @@ def test():
             g.replace(g.at('2.2.2'), '1,200\n둘째'); assert g.cell(g.at('2.2.2')) == '1,200\n둘째' and g.cell(g.at('2.3.2')) == '이미 적힌 글'
             g.swap(g.at('2.3.2'), '적힌', '바뀐'); assert g.cell(g.at('2.3.2')) == '이미 바뀐 글'
             if e == 'hwpx':
-                r = B[3].getElementsByTagName('hp:run')[0]; assert r.getAttribute('charPrIDRef') == '2' and B[11].getAttribute('rowCnt') == '3' and not B[3].getElementsByTagName('hp:linesegarray')
+                r = B[3].getElementsByTagName('hp:run')[0]; n = g.x['Contents/header.xml'].getElementsByTagName('hh:charPr')[2]; assert n.getAttribute('textColor') == '#000000' and not n.childNodes and r.getAttribute('charPrIDRef') == '2' and B[11].getAttribute('rowCnt') == '3' and not B[3].getElementsByTagName('hp:linesegarray')
             (D / 'v.txt').write_text('# 값\n2.2.2=1,200\n2.3.2:적힌=바뀐\n', encoding='utf-8'); r = subprocess.run([sys.executable, __file__, 'set', str(D / f'a.{e}'), str(D / f'c.{e}'), '--cells', str(D / 'v.txt'), '--set', '작품명=이름'], capture_output=True, text=True); g = form.Form(D / f'c.{e}'); assert [g.cell(g.at(k)) for k in ('1.1.2', '2.2.2', '2.3.2')] == ['이름', '1,200', '이미 바뀐 글'], r.stderr
+            f = form.Form(D / f'a.{e}'); f.replace(f.at('0.8'), 'ㅇ 주요 내용(자세히):'); f.write(f.at('0.3'), ' ㅇ '); S = form.slots(f, ['주요 내용']); assert next(s for s in S if s['이름'] == '주요 내용')['안내'] == '자세히'
+            form.fill(f, S, {'주요 내용': dict(글='가나'), '문제': dict(글='다라\n마바')}); L = [f.text(p) for p in f.body()]; assert L == ['1. 개요', '가. 문제', ' ㅇ 다라', ' ㅇ 마바', '2. 효과', '3. 데이터', '4. 접목방안', '5. 적힌 항목', 'ㅇ 주요 내용(자세히):', '  - 가나'], L; f.replace(f.at('0.1'), '\f1. 개요'); assert f.text(f.at('0.1')) == '1. 개요' and (f.at('0.1').getAttribute('pageBreak') == '1' or f.at('0.1').getElementsByTagName('w:pageBreakBefore'))
         H.shutdown()
     assert form.mine('담 당 자') and form.mine('작성일자') and not form.mine('일자리 창출') and not form.mine('대표 기능') and form.norm('대  회 명') == '대회명' and not form.label('ㅇ ㅇ ㅇ')
     assert bad('정확도 91.5%를 YOLO로 얻는다', '정확도 90%') == ['근거에 없는 수치 91.5', '근거에 없는 이름 yolo'] and not bad('1,000개를 센다', '1000개')
@@ -213,7 +215,7 @@ def test():
     assert clean('다. 이 서비스는 대학생이 쓰는 도구다.\n## 제목\n1. 짧은 메모를 넣으면 초안을 쓴다.') == '이 서비스는 대학생이 쓰는 도구다.\n짧은 메모를 넣으면 초안을 쓴다.'
     print('자체 점검 통과')
 def basics(f, sets, checks):
-    """이름이 같은 칸에 값을 넣고 □를 ☑로 바꾼다. 못 찾은 것을 돌려준다"""
+    """이름이 같은 칸에 값을 넣고 □를 ■로 바꾼다. 못 찾은 것을 돌려준다"""
     miss = [k for k in sets if k not in {a for e in f.blocks() if e.nodeName == f.n['tbl'] for a, _ in form.pairs(f, e)}]
     for e in f.blocks():
         if e.nodeName == f.n['tbl']:
@@ -227,7 +229,7 @@ def main():
     for c in ('make', 'fill', 'set'):
         x = q.add_parser(c); x.add_argument('form'); x.add_argument('out')
         if c == 'make': x.add_argument('--idea', required=True); x.add_argument('--memo', required=True); x.add_argument('--src', nargs='*', default=[]); 
-        if c != 'fill': x.add_argument('--cells', default='', help='한 줄에 하나씩 "표.줄.칸=값"을 적은 파일. 줄바꿈은 \\n'); [x.add_argument('--' + k, action='append', default=[]) for k in ('set', 'check', 'cell') + (('write', 'only') if c == 'make' else ())]
+        if c != 'fill': x.add_argument('--cells', default='', help='한 줄에 하나씩 "표.줄.칸=값"(표 밖의 글은 "0.줄=값")을 적은 파일. 줄바꿈은 \\n, 새 쪽에서 시작하려면 값 앞에 \\f'); [x.add_argument('--' + k, action='append', default=[]) for k in ('set', 'check', 'cell') + (('write', 'only') if c == 'make' else ())]
     a = p.parse_args()
     if a.c == 'test': return test()
     if a.c == 'setup':
@@ -243,6 +245,7 @@ def main():
         CONF.parent.mkdir(parents=True, exist_ok=True); CONF.write_text(json.dumps(c, ensure_ascii=False, indent=1), encoding='utf-8'); print('저장:', CONF, '| 모델:', c['model']); return
     f = form.Form(a.form)
     if a.c == 'cells':
+        if not a.n or 0 in a.n: print('[표 밖의 글]', *(f'  0.{i} {f.text(p).strip()[:60]}' for i, p in enumerate(f.body(), 1)), sep='\n')
         for i, T in enumerate(f.tables(), 1):
             if a.n and i not in a.n: continue
             print(f'[표 {i}]')
@@ -258,7 +261,7 @@ def main():
     if out.suffix.lower() != f.ext: sys.exit(f'결과 파일도 {f.ext}로 끝나야 한다')
     old = json.loads(J.read_text(encoding='utf-8')) if a.c in ('set', 'make') and J.exists() else {}       # set으로 넣어 둔 값을 make가 이어받는다
     if a.c == 'fill': cells = json.loads(J.read_text(encoding='utf-8')).get('칸', {})
-    else: cells = {**old.get('칸', {}), **dict(x.split('=', 1) for x in ([y.strip().replace('\\n', '\n') for y in Path(a.cells).read_text(encoding='utf-8').splitlines() if re.match(r'\s*\d+\.\d+\.\d+[=:]', y)] if a.cells else []) + a.cell)}
+    else: cells = {**old.get('칸', {}), **dict(x.split('=', 1) for x in ([y.strip().replace('\\n', '\n').replace('\\f', '\f') for y in Path(a.cells).read_text(encoding='utf-8').split('\n') if re.match(r'\s*\d+\.\d+(\.\d+)?[=:]', y)] if a.cells else []) + a.cell)}
     for c, (_, d, was), v in [(f.at(k.split(':', 1)[0]), k.partition(':'), v) for k, v in cells.items()]: f.swap(c, was, v) if d else f.replace(c, v)       # 줄을 늘리기 전에 넣어야 번호가 맞는다
     if a.c == 'set': O = dict(old, 기본={**old.get('기본', {}), **dict(x.split('=', 1) for x in a.set)}, 체크=old.get('체크', []) + a.check, 칸=cells); O.setdefault('쓸칸', []); O.setdefault('항목', {}); O.setdefault('사용량', {}); J.write_text(json.dumps(O, ensure_ascii=False, indent=1), encoding='utf-8')
     if a.c == 'make':

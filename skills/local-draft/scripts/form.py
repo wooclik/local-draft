@@ -58,19 +58,22 @@ class Form:
     def cell(s, c):
         m = c.getElementsByTagName('w:vMerge')
         if m and m[0].getAttribute('w:val') != 'restart': return '〃'        # 위 칸과 합쳐진 칸
-        return '\n'.join(filter(None, (s.text(p).strip() for p in c.getElementsByTagName(s.n['p']))))
+        return '\n'.join(filter(None, (s.text(p).strip() for p in ([c] if c.nodeName == s.n['p'] else c.getElementsByTagName(s.n['p'])))))
     def style(s, p): m = p.getElementsByTagName('w:pStyle'); return m[0].getAttribute('w:val') if m else ''
     # ---- 쓰기 ----
     def plain(s, r):
-        """굵은 글씨를 보통 글씨로 바꾼다"""
+        """굵은 글씨, 안내문의 기울임과 색을 보통 검은 글씨로 바꾼다"""
         d = r.ownerDocument
         if not s.hw:
             q = kids(r, 'w:rPr')
-            if q and any(kids(q[0], b) for b in ('w:b', 'w:bCs')):
-                for b in ('w:b', 'w:bCs'):
-                    for x in kids(q[0], b): x.setAttribute('w:val', '0')
+            for b in ('w:b', 'w:bCs', 'w:i', 'w:iCs'):
+                for x in q and kids(q[0], b): x.setAttribute('w:val', '0')
+            for x in q and kids(q[0], 'w:color'): drop(x)
             return
-        def thin(n): B = kids(n, 'hh:bold'); [drop(b) for b in B]; return bool(B)
+        def thin(n):
+            B = kids(n, 'hh:bold') + kids(n, 'hh:italic'); [drop(b) for b in B]; c = n.getAttribute('textColor') not in ('', '#000000')
+            if c: n.setAttribute('textColor', '#000000')
+            return bool(B) or c
         s.shape(r, 'thin', thin)
     def shape(s, r, key, change):
         """한글은 글자 모양을 따로 두므로, 바꾼 모양을 하나 더 만들어 가리킨다. change가 바꾼 것이 없으면 그대로 둔다"""
@@ -118,7 +121,7 @@ class Form:
             if x is not r and not s.hw: drop(x)
             elif x is not r: [drop(y) for y in kids(x, 'hp:t')]
         for c in list(r.childNodes):
-            if c.nodeName not in ('w:rPr', 'hp:secPr', 'hp:ctrl'): r.removeChild(c)
+            if c.nodeName not in ('w:rPr', 'hp:secPr', 'hp:ctrl', 'hp:tbl', 'hp:pic'): r.removeChild(c)
         n = d.createElement(s.n['t']); n.appendChild(d.createTextNode(t)); r.appendChild(n)
         if not s.hw: n.setAttribute('xml:space', 'preserve')
         for x in kids(p, 'hp:linesegarray'): drop(x)       # 줄 나눔은 한글이 다시 계산한다
@@ -137,25 +140,39 @@ class Form:
         at = P[-1]
         if BLANK.match(s.text(at)): s.write(at, L.pop(0))
         for l in L: at = after(at, s.copy(at, l))
+    def page(s, p):
+        if s.hw: p.setAttribute('pageBreak', '1'); return
+        q = kids(p, 'w:pPr') or [p.insertBefore(p.ownerDocument.createElement('w:pPr'), p.firstChild)]
+        if not kids(q[0], 'w:pageBreakBefore'): st = kids(q[0], 'w:pStyle') + kids(q[0], 'w:keepNext') + kids(q[0], 'w:keepLines'); q[0].insertBefore(p.ownerDocument.createElement('w:pageBreakBefore'), st[-1].nextSibling if st else q[0].firstChild)
+    def tidy(s, p):
+        """글을 쓴 자리 아래에 이어진 빈 줄은 하나만 남긴다"""
+        blank = lambda e: e is not None and e.nodeName == s.n['p'] and not s.text(e).strip() and not any(e.getElementsByTagName(k) for k in ('hp:tbl', 'hp:pic', 'hp:ctrl', 'hp:secPr', 'w:drawing', 'w:sectPr', 'w:br'))
+        while blank(p.nextSibling) and blank(p.nextSibling.nextSibling): drop(p.nextSibling)
     def tables(s): return [t for k in sorted(k for k in s.x if 'header' not in k) for t in s.x[k].getElementsByTagName(s.n['tbl'])]
-    def own(s, c): return [p for p in c.getElementsByTagName(s.n['p']) if not inside(p, (s.n['tbl'],), c)]
+    def body(s): return [e for e in s.blocks() if e.nodeName == s.n['p'] and s.text(e).strip()]
+    def own(s, c): return [c] if c.nodeName == s.n['p'] else [p for p in c.getElementsByTagName(s.n['p']) if not inside(p, (s.n['tbl'],), c)]
     def at(s, a):
-        """'표.줄.칸' (1부터) -> 칸"""
-        try: t, r, c = (int(x) - 1 for x in a.split('.')); assert min(t, r, c) >= 0; return s.rows(s.tables()[t])[r][c]
+        """'표.줄.칸' (1부터) -> 칸. '0.줄' -> 표 밖의 글 줄"""
+        try:
+            if re.fullmatch(r'0\.[1-9]\d*', a): return s.body()[int(a[2:]) - 1]
+            t, r, c = (int(x) - 1 for x in a.split('.')); assert min(t, r, c) >= 0; return s.rows(s.tables()[t])[r][c]
         except (ValueError, IndexError, AssertionError): raise SystemExit('그런 칸이 없다: ' + a)
     def replace(s, c, t):
-        """칸의 글을 통째로 바꾼다"""
-        P = s.own(c); L = t.split('\n'); s.write(P[0], L[0]); at = P[0]
-        for p in P[1:]:
+        """칸의 글을 통째로 바꾼다. \\f로 시작하면 그 줄을 새 쪽에서 시작한다"""
+        P = s.own(c)
+        if t[:1] == '\f': t = t[1:]; s.page(P[0])
+        L = t.split('\n'); full = [i for i, p in enumerate(P) if s.text(p).strip()] or [0]; Q = P[full[0]:full[-1] + 1]; at = Q[-1]       # 위쪽 빈 줄은 두고, 줄마다 원래 같은 자리에 있던 줄의 모양을 따른다
+        for p, l in zip(Q, L): s.text(p).strip() == l.strip() != '' or s.write(p, l)
+        for l in L[len(Q):]: at = after(at, s.copy(at, l))
+        for p in Q[len(L):] + P[full[-1] + 1:]:
             if not any(p.getElementsByTagName(k) for k in (s.n['tbl'], 'hp:pic', 'w:drawing')): drop(p)
-        for l in L[1:]: at = after(at, s.copy(at, l))
         s.fit(c)
     def check(s, name):
-        """□ 이름 -> ☑ 이름"""
+        """□ 이름 -> ■ 이름"""
         for p in [p for x in s.x.values() for p in x.getElementsByTagName(s.n['p'])]:
             N = [c for t in p.getElementsByTagName(s.n['t']) for c in t.childNodes if c.nodeType == 3]; full = ''.join(c.data for c in N); m = re.search(r'[□☐]\s*' + re.escape(name) + r'(?![가-힣A-Za-z])', full); i = m.start() if m else -1
             for c in N if m else ():
-                if 0 <= i < len(c.data): c.data = c.data[:i] + '☑' + c.data[i + 1:]; return True
+                if 0 <= i < len(c.data): c.data = c.data[:i] + '■' + c.data[i + 1:]; return True
                 i -= len(c.data)
         return False
     def del_row(s, T, r): T.removeChild(r); s.count(T)
@@ -218,9 +235,12 @@ def slots(f, write=(), skip=()):
         k = strip(f.text(E[i])); sec = E[i + 1:j]; T = [e for e in sec if e.nodeName == f.n['tbl']]; P = [e for e in sec if e.nodeName == f.n['p'] and f.text(e).strip()]
         found = [t for t in (table(f, e, skip) for e in T) if t]
         for t in found: add(k, **t)
-        if T or any(not GUIDE.match(f.text(p)) for p in P) or mine(k): continue
+        for p in P:       # 'ㅇ 주요 내용(안내):' 처럼 이름만 적힌 줄 아래에 쓴다
+            l = strip(re.sub(r'^[\sㅇ○◦·ㆍ•\-–]+', '', f.text(p))); w = next((w for w in write if re.fullmatch(re.escape(w) + r'\s*(\(.*\))?\s*:?', l)), None)
+            if w: add(w, 종류='글', 앞=p, 모양=p, 안내=l[len(w):].strip(' ():'), 머리=re.match(r'\s*', f.text(p))[0] + '  - ')
+        if T or any(not GUIDE.match(f.text(p)) and not BLANK.match(f.text(p)) for p in P) or mine(k): continue
         if j < len(E) and order.index(K[j]) > order.index(K[i]) and not P: continue        # 아래에 더 작은 제목이 있는 큰 제목
-        add(k, 종류='글', 앞=(P or [E[i]])[-1], 모양=E[i], 안내=guide(f, P))
+        add(k, 종류='글', 앞=(P or [E[i]])[-1], 모양=E[i], 안내=guide(f, P), 빈=[p for p in P if BLANK.match(f.text(p))])
     for s in out:
         if s['종류'] == '상자': s['안내'] = guide(f, [s['칸']])
         elif s['종류'] == '표': s['안내'] = {l: guide(f, C.values()) for l, C in s['줄']}
@@ -231,8 +251,15 @@ def fill(f, slots, items):
         o = items.get(s['이름'])
         if not o: continue
         if s['종류'] == '글':
-            at = s['앞']
-            for l in filter(None, o.get('글', '').split('\n')): at = after(at, f.copy(s['모양'], l))
+            at = s['앞']; L = [l for l in o.get('글', '').split('\n') if l]; B = s.get('빈') or []
+            if B and L:       # 'ㅇ'만 적힌 줄이 있으면 그 자리에 쓴다
+                b = f.text(B[0]).rstrip() + ' '
+                for l in L[len(B):]: at = B[-1]; B.append(after(at, f.copy(at, l)))
+                for p, l in zip(B, L): f.write(p, b + l)
+                for p in B[len(L):]: drop(p)
+            else:
+                for l in L: at = after(at, f.copy(s['모양'], s.get('머리', '') + l))
+                if L: f.tidy(at)
         elif s['종류'] == '상자': o.get('글') and f.put(s['칸'], o['글'])
         elif s['줄']:
             D = {r['이름']: r['칸'] for r in o.get('표', [])}
