@@ -1,0 +1,16 @@
+{
+  "name": "local-draft",
+  "version": "0.1.0",
+  "description": "공모전 양식(docx, hwpx)의 초안을 내 컴퓨터나 서버의 로컬 모델이 쓰게 해서 Claude 토큰을 아낀다. Drafts Korean docx/hwpx forms with your own local LLM.",
+  "license": "MIT",
+  "keywords": [
+    "korean",
+    "hwpx",
+    "docx",
+    "local-llm",
+    "token-saving"
+  ],
+  "author": {
+    "name": "wooclik"
+  }
+}

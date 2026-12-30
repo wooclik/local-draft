@@ -1,0 +1,8 @@
+{
+  "name": "local-draft",
+  "description": "로컬 모델로 양식 초안을 쓰는 플러그인",
+  "owner": { "name": "wooclik" },
+  "plugins": [
+    { "name": "local-draft", "source": "./", "description": "공모전 양식(docx, hwpx)의 초안을 로컬 모델이 쓰게 해서 Claude 토큰을 아낀다" }
+  ]
+}
